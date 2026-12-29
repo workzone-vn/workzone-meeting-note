@@ -1,0 +1,15 @@
+name: gitleaks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    uses: workzone-vn/.github/.github/workflows/gitleaks.yml@a97fc44538ce3dc268cc4daeec4511acf7fe1d92
+    permissions:
+      contents: read
