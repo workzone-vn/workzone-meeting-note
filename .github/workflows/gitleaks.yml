@@ -1,0 +1,72 @@
+name: gitleaks
+
+# Secret scan of new commits (standalone copy of workzone-vn/.github
+# .github/workflows/gitleaks.yml @ a97fc44, because a public repo cannot call
+# a reusable workflow from a private repo). Keep the two in sync.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned + sha256 verified)
+        env:
+          GL_VERSION: 8.30.1
+          GL_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -sSfL -o "$tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_x64.tar.gz"
+          echo "${GL_SHA256}  ${tgz}" | sha256sum -c -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: Scan new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          CREATED: ${{ github.event.created }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+          if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
+            log_opts="${PR_BASE}..${PR_HEAD}"
+          elif [ "$EVENT" = push ] && [ "$CREATED" != true ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "$zero" ] \
+               && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            log_opts="${BEFORE}..${AFTER}"
+          else
+            log_opts="-1 ${AFTER:-$HEAD_SHA}"
+            [ "$log_opts" = "-1 $zero" ] && log_opts="-1 $HEAD_SHA"
+          fi
+          echo "log-opts: $log_opts"
+          args=(git . --log-opts="$log_opts" --redact --no-banner --exit-code 1
+                --report-format json --report-path "$RUNNER_TEMP/gitleaks.json")
+          if [ -f .gitleaks.toml ]; then args+=(--config .gitleaks.toml); fi
+          rc=0
+          "$RUNNER_TEMP/gitleaks" "${args[@]}" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            if [ -s "$RUNNER_TEMP/gitleaks.json" ]; then
+              echo "::error::gitleaks found $(jq length "$RUNNER_TEMP/gitleaks.json") secret(s). Rotate them; history must be cleaned or the fingerprint added to .gitleaksignore."
+              jq -r '.[] | "\(.RuleID)\t\(.File):\(.StartLine)\tfingerprint=\(.Fingerprint)"' "$RUNNER_TEMP/gitleaks.json" \
+                | sed 's/^/  /'
+            fi
+            exit "$rc"
+          fi
+          echo "No secrets found."
